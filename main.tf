@@ -22,20 +22,6 @@ variable "bucket_name" {
   type = string
 }
 
-variable "price_class" {
-  type    = string
-  default = "PriceClass_100"
-}
-
-variable "tags" {
-  type    = map(string)
-  default = {}
-}
-
-locals {
-  origin_id = "s3-spa-origin"
-}
-
 data "aws_cloudfront_cache_policy" "caching_optimized" {
   name = "Managed-CachingOptimized"
 }
@@ -46,7 +32,6 @@ data "aws_cloudfront_response_headers_policy" "security_headers" {
 
 resource "aws_s3_bucket" "spa" {
   bucket = var.bucket_name
-  tags   = var.tags
 }
 
 resource "aws_s3_bucket_public_access_block" "spa" {
@@ -94,19 +79,16 @@ resource "aws_cloudfront_origin_access_control" "spa" {
 resource "aws_cloudfront_distribution" "spa" {
   enabled             = true
   is_ipv6_enabled     = true
-  comment             = "SPA distribution for ${var.bucket_name}"
   default_root_object = "index.html"
-  price_class         = var.price_class
-  tags                = var.tags
 
   origin {
     domain_name              = aws_s3_bucket.spa.bucket_regional_domain_name
-    origin_id                = local.origin_id
+    origin_id                = "s3-spa-origin"
     origin_access_control_id = aws_cloudfront_origin_access_control.spa.id
   }
 
   default_cache_behavior {
-    target_origin_id           = local.origin_id
+    target_origin_id           = "s3-spa-origin"
     viewer_protocol_policy     = "redirect-to-https"
     allowed_methods            = ["GET", "HEAD"]
     cached_methods             = ["GET", "HEAD"]
@@ -117,13 +99,6 @@ resource "aws_cloudfront_distribution" "spa" {
 
   custom_error_response {
     error_code            = 403
-    response_code         = 200
-    response_page_path    = "/index.html"
-    error_caching_min_ttl = 0
-  }
-
-  custom_error_response {
-    error_code            = 404
     response_code         = 200
     response_page_path    = "/index.html"
     error_caching_min_ttl = 0
@@ -190,6 +165,10 @@ resource "aws_s3_bucket_policy" "spa" {
 
 output "cloudfront_domain_name" {
   value = aws_cloudfront_distribution.spa.domain_name
+}
+
+output "cloudfront_distribution_id" {
+  value = aws_cloudfront_distribution.spa.id
 }
 
 output "bucket_name" {

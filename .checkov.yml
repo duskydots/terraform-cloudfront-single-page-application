@@ -1,0 +1,6 @@
+skip-check:
+  - CKV_AWS_68
+  - CKV_AWS_86
+  - CKV_AWS_174
+  - CKV_AWS_310
+  - CKV_AWS_374

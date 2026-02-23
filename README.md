@@ -12,7 +12,7 @@ Minimal Terraform demo: host a Single Page App (SPA) in S3, serve via CloudFront
 - CloudFront Origin Access Control (OAC)
 - Bucket policy allowing `s3:GetObject` only from this CloudFront distribution
 - Bucket policy denying non-TLS S3 requests
-- SPA fallback (`403` and `404` -> `/index.html`)
+- SPA fallback (`403` -> `/index.html`)
 - CloudFront managed cache policy + managed security headers policy
 
 ## Why this works
@@ -37,8 +37,6 @@ Minimal Terraform demo: host a Single Page App (SPA) in S3, serve via CloudFront
 
 - `bucket_name` (required)
 - `region` (optional, default `us-east-1`)
-- `price_class` (optional, default `PriceClass_100`)
-- `tags` (optional map)
 
 ## Quick start
 
@@ -92,3 +90,9 @@ terraform destroy -var="bucket_name=zxcvmbn123u8oakdfa"
 
 - No custom domain/ACM in this demo; it uses the default CloudFront domain and certificate.
 - If you need custom domain aliases or stricter TLS policy control, add ACM in `us-east-1` and Route53 records.
+
+Invalidate cache:
+
+```bash
+aws cloudfront create-invalidation --distribution-id <DIST_ID> --paths "/*"
+```
