@@ -1,0 +1,5 @@
+{
+  "scripts": {
+    "precommit": "checkov -d . && tflint && terraform validate"
+  }
+}

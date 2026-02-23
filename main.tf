@@ -1,10 +1,10 @@
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = "~> 1"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = "~> 6"
     }
   }
 }
@@ -27,11 +27,26 @@ variable "price_class" {
   default = "PriceClass_100"
 }
 
-# -----------------------
-# S3 (private) for SPA
-# -----------------------
+variable "tags" {
+  type    = map(string)
+  default = {}
+}
+
+locals {
+  origin_id = "s3-spa-origin"
+}
+
+data "aws_cloudfront_cache_policy" "caching_optimized" {
+  name = "Managed-CachingOptimized"
+}
+
+data "aws_cloudfront_response_headers_policy" "security_headers" {
+  name = "Managed-SecurityHeadersPolicy"
+}
+
 resource "aws_s3_bucket" "spa" {
   bucket = var.bucket_name
+  tags   = var.tags
 }
 
 resource "aws_s3_bucket_public_access_block" "spa" {
@@ -44,14 +59,15 @@ resource "aws_s3_bucket_public_access_block" "spa" {
 
 resource "aws_s3_bucket_ownership_controls" "spa" {
   bucket = aws_s3_bucket.spa.id
+
   rule {
-    object_ownership = "BucketOwnerPreferred"
+    object_ownership = "BucketOwnerEnforced"
   }
 }
 
-# Optional but common: default encryption
 resource "aws_s3_bucket_server_side_encryption_configuration" "spa" {
   bucket = aws_s3_bucket.spa.id
+
   rule {
     apply_server_side_encryption_by_default {
       sse_algorithm = "AES256"
@@ -59,9 +75,14 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "spa" {
   }
 }
 
-# -----------------------
-# CloudFront OAC
-# -----------------------
+resource "aws_s3_bucket_versioning" "spa" {
+  bucket = aws_s3_bucket.spa.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
 resource "aws_cloudfront_origin_access_control" "spa" {
   name                              = "${var.bucket_name}-oac"
   description                       = "OAC for SPA bucket"
@@ -70,87 +91,30 @@ resource "aws_cloudfront_origin_access_control" "spa" {
   signing_protocol                  = "sigv4"
 }
 
-# -----------------------
-# (Optional) CloudFront Function for SPA route rewrites
-# -----------------------
-resource "aws_cloudfront_function" "spa_rewrite" {
-  name    = "${var.bucket_name}-spa-rewrite"
-  runtime = "cloudfront-js-1.0"
-  publish = true
-  code    = <<EOT
-function handler(event) {
-  var request = event.request;
-  var uri = request.uri;
-
-  // If it's a directory, you can optionally serve index.html within it.
-  if (uri.endsWith('/')) {
-    request.uri = uri + 'index.html';
-    return request;
-  }
-
-  // If the URI has a file extension, don't rewrite (assets)
-  if (uri.match(/\\.[a-zA-Z0-9]+$/)) {
-    return request;
-  }
-
-  // Otherwise rewrite all SPA routes to /index.html
-  request.uri = '/index.html';
-  return request;
-}
-EOT
-}
-
-# -----------------------
-# CloudFront Distribution
-# -----------------------
-locals {
-  s3_origin_id = "s3-spa-origin"
-}
-
 resource "aws_cloudfront_distribution" "spa" {
   enabled             = true
   is_ipv6_enabled     = true
   comment             = "SPA distribution for ${var.bucket_name}"
   default_root_object = "index.html"
   price_class         = var.price_class
+  tags                = var.tags
 
   origin {
     domain_name              = aws_s3_bucket.spa.bucket_regional_domain_name
-    origin_id                = local.s3_origin_id
+    origin_id                = local.origin_id
     origin_access_control_id = aws_cloudfront_origin_access_control.spa.id
   }
 
   default_cache_behavior {
-    target_origin_id       = local.s3_origin_id
-    viewer_protocol_policy = "redirect-to-https"
-
-    allowed_methods = ["GET", "HEAD", "OPTIONS"]
-    cached_methods  = ["GET", "HEAD", "OPTIONS"]
-
-    # Keep it simple: forward nothing (best for static sites)
-    query_string = false
-
-    cookies {
-      forward = "none"
-    }
-
-    # If you want SPA rewrites at the edge, keep this association enabled.
-    # If you only want custom error responses (403/404), you can remove it.
-    function_association {
-      event_type   = "viewer-request"
-      function_arn = aws_cloudfront_function.spa_rewrite.arn
-    }
-
-    # Modern approach: use managed cache/origin request policies instead.
-    # This block is fine for a simple static site without special caching needs.
-    min_ttl     = 0
-    default_ttl = 3600
-    max_ttl     = 86400
-
-    compress = true
+    target_origin_id           = local.origin_id
+    viewer_protocol_policy     = "redirect-to-https"
+    allowed_methods            = ["GET", "HEAD"]
+    cached_methods             = ["GET", "HEAD"]
+    cache_policy_id            = data.aws_cloudfront_cache_policy.caching_optimized.id
+    response_headers_policy_id = data.aws_cloudfront_response_headers_policy.security_headers.id
+    compress                   = true
   }
 
-  # SPA fallback (critical when using private S3: missing keys often show 403)
   custom_error_response {
     error_code            = 403
     response_code         = 200
@@ -173,13 +137,9 @@ resource "aws_cloudfront_distribution" "spa" {
 
   viewer_certificate {
     cloudfront_default_certificate = true
-    # If using your own domain + ACM cert, switch to acm_certificate_arn
   }
 }
 
-# -----------------------
-# Allow CloudFront to read from the bucket (OAC)
-# -----------------------
 data "aws_iam_policy_document" "spa_bucket_policy" {
   statement {
     sid     = "AllowCloudFrontServicePrincipalReadOnly"
@@ -199,6 +159,28 @@ data "aws_iam_policy_document" "spa_bucket_policy" {
       values   = [aws_cloudfront_distribution.spa.arn]
     }
   }
+
+  statement {
+    sid     = "DenyInsecureTransport"
+    effect  = "Deny"
+    actions = ["s3:*"]
+
+    resources = [
+      aws_s3_bucket.spa.arn,
+      "${aws_s3_bucket.spa.arn}/*"
+    ]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "Bool"
+      variable = "aws:SecureTransport"
+      values   = ["false"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "spa" {
@@ -208,4 +190,8 @@ resource "aws_s3_bucket_policy" "spa" {
 
 output "cloudfront_domain_name" {
   value = aws_cloudfront_distribution.spa.domain_name
+}
+
+output "bucket_name" {
+  value = aws_s3_bucket.spa.id
 }
